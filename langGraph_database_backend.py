@@ -165,12 +165,13 @@ def get_embeddings() -> HuggingFaceEmbeddings:
 # =====================================================================
 
 class MemoryOperation(BaseModel):
-    action: Literal["add", "update", "skip"] = Field(
-        description="Whether to add a new memory, update an existing one, or skip it."
+    action: Literal["add", "update", "delete", "skip"] = Field(
+        description="Whether to add, update, delete an existing memory, or skip it."
     )
 
     text: str = Field(
-        description="The factual user memory to store."
+        default="",
+        description="The factual user memory to store (optional when action is delete or skip)."
     )
 
     category: Literal[
@@ -811,8 +812,7 @@ async def initialize_agent() -> Tuple[Any, List[Any], AsyncConnectionPool]:
 
             existing_items = await store.asearch(
                 namespace,
-                query=user_text,
-                limit=8,
+                limit=25,
             )
 
             existing_memories = []
@@ -860,11 +860,12 @@ async def initialize_agent() -> Tuple[Any, List[Any], AsyncConnectionPool]:
     financial credentials, or sensitive personal information.
     - Avoid duplicate memories.
     - If a new statement updates an existing fact, use UPDATE.
+    - If the user explicitly denies, retracts, or states an existing memory is false/obsolete, use DELETE with its existing_key.
     - If the information is already known and unchanged, use SKIP.
     - If the information is genuinely new, use ADD.
     - Only use existing_key values supplied in the existing memory list.
     - Keep each memory concise, factual, and understandable independently.
-    - If nothing useful should be stored, return an empty memories list.
+    - If nothing useful should be stored or deleted, return an empty memories list.
 
     Existing user memories:
 
@@ -891,6 +892,7 @@ async def initialize_agent() -> Tuple[Any, List[Any], AsyncConnectionPool]:
             # ------------------------------------------------------------
 
             saved_count = 0
+            deleted_count = 0
 
             message_identity = (
                 getattr(latest_user_message, "id", None)
@@ -901,12 +903,25 @@ async def initialize_agent() -> Tuple[Any, List[Any], AsyncConnectionPool]:
                 extraction_result.memories
             ):
 
+                if candidate.action == "skip":
+                    continue
+
+                # --------------------------------------------------------
+                # DELETE retracted/false memory
+                # --------------------------------------------------------
+
+                if candidate.action == "delete":
+                    existing_key = candidate.existing_key
+                    if existing_key not in existing_by_key:
+                        print("LTM: Invalid delete key. Skipping.")
+                        continue
+                    await store.adelete(namespace, existing_key)
+                    deleted_count += 1
+                    continue
+
                 memory_text = candidate.text.strip()
 
                 if not memory_text or len(memory_text) > 500:
-                    continue
-
-                if candidate.action == "skip":
                     continue
 
                 # --------------------------------------------------------
@@ -979,6 +994,7 @@ async def initialize_agent() -> Tuple[Any, List[Any], AsyncConnectionPool]:
             print(f"User ID: {user_id}")
             print(f"Existing memories found: {len(existing_memories)}")
             print(f"New/updated memories saved: {saved_count}")
+            print(f"Memories deleted: {deleted_count}")
             print("============================================\n")
 
             return {}
@@ -1048,32 +1064,49 @@ async def initialize_agent() -> Tuple[Any, List[Any], AsyncConnectionPool]:
 
             try:
 
-                memories = await store.asearch(
+                semantic_items = await store.asearch(
                     namespace,
                     query=current_query,
-                    limit=5,
+                    limit=8,
                 )
+
+                all_items = await store.asearch(
+                    namespace,
+                    limit=20,
+                )
+
+                selected_items = []
+                seen_keys = set()
+                max_ltm_items = 12
+
+                # 1. Semantic matches (lower threshold suited for concise normalized LTM facts)
+                for item in semantic_items:
+                    score = item.score
+                    if score is None or score < 0.12:
+                        continue
+                    if item.key not in seen_keys:
+                        selected_items.append(item)
+                        seen_keys.add(item.key)
+
+                # 2. Always include core profile/project facts (or all facts when store is small)
+                include_all_small_store = len(all_items) <= 15
+                for item in all_items:
+                    if len(selected_items) >= max_ltm_items:
+                        break
+                    if item.key in seen_keys:
+                        continue
+                    category = item.value.get("category", "other")
+                    if include_all_small_store or category in ("profile", "project"):
+                        selected_items.append(item)
+                        seen_keys.add(item.key)
 
                 memory_parts = []
 
-                for item in memories:
-
-                    score = item.score
-
-                    if score is None or score < 0.30:
-                        continue
-
+                for item in selected_items[:max_ltm_items]:
                     memory_text = item.value.get("text", "")
-
-                    category = item.value.get(
-                        "category",
-                        "other"
-                    )
-
+                    category = item.value.get("category", "other")
                     if memory_text:
-                        memory_parts.append(
-                            f"[{category}] {memory_text}"
-                        )
+                        memory_parts.append(f"[{category}] {memory_text}")
 
                 long_term_context = "\n".join(
                     memory_parts

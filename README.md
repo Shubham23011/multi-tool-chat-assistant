@@ -59,7 +59,7 @@ Multi-Tool-Chat-Assistant/
                      v                               v
                [tools: ToolNode]              [remember_node]
         +------------+------------+            (Pydantic MemoryExtraction:
-        |            |            |             ADD / UPDATE / SKIP)
+        |            |            |             ADD / UPDATE / DELETE / SKIP)
         v            v            v                  |
     Math MCP    Expense MCP  Google News             v
   (stdio/SSE)     (SSE)      MCP (stdio)    AsyncPostgresStore
@@ -82,7 +82,7 @@ If you are revising this project for an interview, here is the exact distinction
 | **1. Conversation Checkpointer** | `AsyncPostgresSaver` + `chat_metadata` table | Per `thread_id` | Every graph step | Saves full message history in PostgreSQL so users can reload, rename, resume, or delete threads across restarts. |
 | **2. Short-Term Window** | `prepare_messages_for_ai(window_size=6)` | Current LLM call | Inside `chat_node` | Slices the last 6 messages, trims orphaned leading `ToolMessage`s so history starts with a `HumanMessage`, and caps tool output at 1,500 chars to protect Groq rate limits. |
 | **3. Historical Semantic Memory** | `retrieve_historical_context()` + `_THREAD_MEMORY_INDEX` | Older turns in the same `thread_id` | Inside `chat_node` (if `len(messages) > 6`) | Embeds **only user messages** outside the 6-message window using `all-MiniLM-L6-v2`, runs local cosine similarity (`threshold >= 0.30`, `top_k = 3`), and injects excerpts into the system prompt with **zero extra LLM calls**. |
-| **4. Long-Term Memory (LTM)** | `AsyncPostgresStore` (`dims=384`, `all-MiniLM-L6-v2`) + `remember_node` | Cross-thread, per `user_id` (SHA-256 hashed namespace) | Search in `chat_node`; extract/write in `remember_node` after final answer | Uses structured Pydantic output (`MemoryOperation`: `add` / `update` / `skip`) across categories (`profile`, `preference`, `project`, `goal`, `technical_context`, `other`) so user preferences persist across different chat threads. |
+| **4. Long-Term Memory (LTM)** | `AsyncPostgresStore` (`dims=384`, `all-MiniLM-L6-v2`) + `remember_node` | Cross-thread, per `user_id` (SHA-256 hashed namespace) | Hybrid retrieval in `chat_node` (`score >= 0.12` + core `profile`/`project` recall); extract/write in `remember_node` | Uses structured Pydantic output (`MemoryOperation`: `add` / `update` / `delete` / `skip`) across categories (`profile`, `preference`, `project`, `goal`, `technical_context`, `other`) so user facts persist and stay accurate across different chat threads. |
 
 ### Key Engineering Decisions
 - **Why index only user messages in Historical Semantic Memory?** Indexing assistant responses polluted semantic search with verbose boilerplate. Filtering to `HumanMessage` keeps retrieved older context concise and factual.
