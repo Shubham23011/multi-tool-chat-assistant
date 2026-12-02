@@ -1,10 +1,8 @@
-# Multi-Tool Chat Assistant 🚀
+# Multi-Tool Chat Assistant
 
-An intelligent, multi-tool conversational AI assistant built using **LangGraph, Streamlit, MCP, Groq, PostgreSQL, FAISS, and LangSmith**.
+An agentic, multi-tool conversational AI assistant built with **LangGraph, Streamlit, Model Context Protocol (MCP), Groq, PostgreSQL (`pgvector`), FAISS, and LangSmith**.
 
-This project combines agentic AI, conversational memory, persistent chat history, external tool integration, and Retrieval-Augmented Generation (RAG) to deliver a context-aware and reliable conversational experience.
-
-The assistant supports multiple MCP servers, PDF-based RAG, historical semantic memory, persistent long-term memory, token-level streaming responses, conversation management (create, resume, rename, delete), and automatic LLM fallback.
+Designed to demonstrate production-grade GenAI engineering: **multi-layered memory** (short-term sliding window, thread-scoped historical semantic memory, and cross-thread persistent long-term memory), **hybrid MCP tool orchestration** (`stdio` + `SSE`), **per-thread PDF RAG**, **token-level async streaming**, and **automatic LLM failover**.
 
 ---
 
@@ -12,250 +10,177 @@ The assistant supports multiple MCP servers, PDF-based RAG, historical semantic 
 
 ```text
 Multi-Tool-Chat-Assistant/
-├── streamlit_database_frontend.py   # Streamlit UI, session/thread management, PDF upload & streaming
-├── langGraph_database_backend.py    # LangGraph agent, MCP tools, FAISS RAG, PostgreSQL persistence & memory
-├── requirements.txt                 # Python dependencies
-├── .env.example                     # Environment variable template
+├── streamlit_database_frontend.py   # Streamlit UI, Secrets sync, thread management, PDF upload & streaming
+├── langGraph_database_backend.py    # LangGraph StateGraph, memory layers, FAISS RAG, MCP client & PostgreSQL
+├── .streamlit/config.toml           # Streamlit Cloud runtime configuration
+├── requirements.txt                 # Python dependencies (CPU-only PyTorch index for cloud deploys)
+├── packages.txt                     # System packages (nodejs, npm) for npx-based MCP servers
+├── .env.example                     # Environment variable / Streamlit Secrets template
 └── .gitignore                       # Excludes virtualenvs, caches, secrets, and local DB artifacts
 ```
 
----
-
-## ✨ Key Features
-
-### 1. Short-Term Memory
-- Implemented conversational memory using LangGraph.
-- Uses a sliding-window approach to maintain the most recent **6 messages** in the LLM context.
-- Strips orphaned tool messages and truncates oversized tool outputs to stay within token and rate limits.
-- Maintains conversational context across multiple interactions.
-
-### 2. Persistent Conversation History
-- Integrated PostgreSQL with LangGraph using `AsyncPostgresSaver` and `psycopg_pool.AsyncConnectionPool`.
-- Uses checkpointing to persist conversation states beyond individual application sessions.
-- Stores user-facing conversation titles in a `chat_metadata` PostgreSQL table.
-
-### 3. Resume, Rename & Delete Conversations
-- Supports resuming previously initiated conversations using unique `thread_id` identifiers.
-- Sidebar conversation list allows creating new threads, switching between saved conversations, renaming titles, and cascading deletion (removing metadata, checkpoints, and thread-level caches).
-
-### 4. Streaming Responses & Tool Status Inspection
-- Implements token-level async streaming via `astream(..., stream_mode="messages")` in Streamlit.
-- Displays live tool execution progress in an expandable status indicator as the agent invokes MCP or RAG tools.
-
-### 5. Multi-Tool Integration Using MCP
-
-Integrated multiple **Model Context Protocol (MCP)** servers via `MultiServerMCPClient` to extend the assistant's capabilities (configured via environment variables):
-
-| MCP Server | Transport | Functionality | Configuration |
-|---|---|---|---|
-| Math Server | `stdio` (`uv` + `fastmcp`) | Performs mathematical calculations | `MATH_MCP_SERVER_PATH` (optional) |
-| Expense Tracker | `sse` | Retrieves and manages expense-related information | `EXPENSE_MCP_URL` (optional) |
-| Google News | `stdio` (`npx`) | Retrieves relevant news information | `SERP_API_KEY` (optional) |
-
-### 6. PDF-Based Retrieval-Augmented Generation (RAG)
-- Implemented `rag_tool` as an agent tool for PDF question answering.
-- Accepts PDF uploads directly in the Streamlit chat input.
-- Uses `PyPDFLoader`, `RecursiveCharacterTextSplitter` (chunk size 1000, overlap 200), and **FAISS** with HuggingFace embeddings.
-- Maintains thread-specific document retrievers for isolated PDF conversations.
-
-### 7. Historical Semantic Memory
-Implemented an additional semantic memory layer to retrieve relevant information from older conversations outside the short-term sliding window:
-- Indexes **only user-provided messages** outside the recent 6-message window (avoiding noise from lengthy assistant responses).
-- Generates embeddings using HuggingFace's `sentence-transformers/all-MiniLM-L6-v2` model.
-- Maintains a thread-specific `_THREAD_MEMORY_INDEX` cache and uses cosine similarity to retrieve the **Top 3 relevant historical messages** above a `0.30` threshold.
-- Injects retrieved memories into the system prompt without making extra LLM calls.
-
-### 8. Persistent Long-Term Memory (LTM)
-Implemented a user-specific long-term memory system using **LangGraph Store (`AsyncPostgresStore`), PostgreSQL, and HuggingFace embeddings**:
-- Uses `remember_node` with structured Pydantic output (`MemoryExtraction`) to perform **Add**, **Update**, or **Skip** operations.
-- Categorizes memories into `profile`, `preference`, `project`, `goal`, `technical_context`, and `other`.
-- Isolates memories per user via a SHA-256 hashed namespace derived from `APP_USER_ID`.
-- Retrieves relevant cross-thread memories (similarity threshold `0.30`, top 5) and injects them into the system prompt.
-
-### 9. LLM Fallback Mechanism
-Integrated two models through Groq (`ChatGroq`) to improve response reliability:
-
-| Configuration | Model |
-|---|---|
-| LLM Provider | Groq |
-| Primary Model | `openai/gpt-oss-120b` |
-| Fallback Model | `openai/gpt-oss-20b` |
-
-If the primary model encounters errors, token limits, or quota exhaustion, LangChain's `.with_fallbacks(...)` automatically routes the request to the fallback model for both chat responses and memory extraction.
-
-### 10. Observability with LangSmith
-- Integrated LangSmith tracing via environment configuration (`LANGCHAIN_TRACING_V2`, `LANGCHAIN_API_KEY`, `LANGCHAIN_PROJECT`) to inspect LangGraph execution, LLM calls, and tool invocations.
-
----
-
-## 🛠️ Technology Stack
-
-| Category | Technologies |
-|---|---|
-| Frontend | Streamlit |
-| Agent Framework | LangGraph |
-| LLM Provider | Groq (`openai/gpt-oss-120b`, `openai/gpt-oss-20b`) |
-| Tool Integration | Model Context Protocol (`langchain-mcp-adapters`, `mcp`) |
-| Database | PostgreSQL (`psycopg`, `psycopg_pool`) |
-| Conversation Persistence | `AsyncPostgresSaver` |
-| Long-Term Memory Store | `AsyncPostgresStore` |
-| Vector Store | FAISS (`faiss-cpu`) |
-| Embedding Model | `sentence-transformers/all-MiniLM-L6-v2` |
-| RAG | LangChain Community (`PyPDFLoader`), `RecursiveCharacterTextSplitter` |
-| Structured Memory Extraction | Pydantic |
-| Observability | LangSmith |
-| Embedding Acceleration | PyTorch / CUDA (when available) |
+### Companion MCP Server Repositories
+- **Expense Tracker MCP (SSE on Render + Turso/SQLite):** [Expense-Tracker-MCP-Server](https://github.com/Shubham23011/Expense-Tracker-MCP-Server)
+- **Maths MCP Server (`stdio` + optional `SSE`):** [maths-local-mcp-server](https://github.com/Shubham23011/maths-local-mcp-server)
 
 ---
 
 ## 🏗️ System Architecture
 
 ```text
-                         USER
-                          |
-                          v
-              Streamlit Chat Frontend
-         (streamlit_database_frontend.py)
-                          |
-                          v
-                 LangGraph StateGraph
-         (langGraph_database_backend.py)
-                          |
-                          v
-                      chat_node
-                          |
-              +-----------+-----------+
-              |           |           |
-              v           v           v
-        Short-Term   Historical   Long-Term
-          Memory      Semantic     Memory
-         (Recent 6    Memory        (LTM)
-          Messages)   (Thread      (User-
-                       Specific)    Specific)
-                          |           |
-                          v           v
-                     HuggingFace  AsyncPostgresStore
-                     Embeddings   (Semantic Search)
-                          |           |
-                          +-----+-----+
-                                |
-                                v
-                      Primary / Fallback LLM
-                   (Groq: 120B -> 20B fallback)
-                                |
-                    +-----------+-----------+
-                    |                       |
-                    v                       v
-               Tool Calls            Final Response
-                    |                       |
-         +----------+----------+            v
-         |          |          |      remember_node
-         v          v          v     (Add/Update/Skip)
-     Math MCP  Expense MCP  Google News     |
-         |                      MCP         v
-         +----------+-----------+     PostgreSQL Store
-                    |
-                    v
-                 rag_tool
-            (FAISS PDF Retrieval)
-                    |
-                    v
-           PostgreSQL Checkpointer
-            (AsyncPostgresSaver)
+                             USER (Streamlit UI)
+                     [streamlit_database_frontend.py]
+                                     |
+            (Token streaming + live tool status + PDF upload)
+                                     |
+                                     v
+                     LangGraph StateGraph (compiled)
+                     [langGraph_database_backend.py]
+                                     |
+                                     v
+                               [chat_node]
+         +---------------------------+---------------------------+
+         |                           |                           |
+         v                           v                           v
+ Short-Term Memory       Historical Semantic Memory     Long-Term Memory (LTM)
+ (Recent 6 msgs via      (User-only older turns in     (Cross-thread user facts
+ prepare_messages_for_ai) _THREAD_MEMORY_INDEX,        in AsyncPostgresStore,
+                          cosine sim >= 0.30, top 3)    pgvector dims=384)
+         |                           |                           |
+         +---------------------------+---------------------------+
+                                     |
+                                     v
+                      Primary LLM (Groq: openai/gpt-oss-120b)
+                        '-- on error/rate-limit -> Fallback (openai/gpt-oss-20b)
+                                     |
+                        route_after_chat(state)
+                     +---------------+---------------+
+                     | (tool_calls)                  | (final response)
+                     v                               v
+               [tools: ToolNode]              [remember_node]
+        +------------+------------+            (Pydantic MemoryExtraction:
+        |            |            |             ADD / UPDATE / SKIP)
+        v            v            v                  |
+    Math MCP    Expense MCP  Google News             v
+  (stdio/SSE)     (SSE)      MCP (stdio)    AsyncPostgresStore
+        |                                            |
+        +-----> [rag_tool: Per-Thread FAISS]         v
+                     |                              END
+                     +---> loops back to [chat_node]
+
+   State Persistence: AsyncPostgresSaver (checkpoints) + chat_metadata table
 ```
 
 ---
 
-## ⚙️ Installation and Setup
+## 🧠 Interview Quick-Reference (Memory & Agent Design)
 
-### 1. Clone the Repository
+If you are revising this project for an interview, here is the exact distinction between the **4 state/memory mechanisms** in `langGraph_database_backend.py`:
 
+| Layer | Implementation | Scope | When It Runs | Purpose |
+|---|---|---|---|---|
+| **1. Conversation Checkpointer** | `AsyncPostgresSaver` + `chat_metadata` table | Per `thread_id` | Every graph step | Saves full message history in PostgreSQL so users can reload, rename, resume, or delete threads across restarts. |
+| **2. Short-Term Window** | `prepare_messages_for_ai(window_size=6)` | Current LLM call | Inside `chat_node` | Slices the last 6 messages, trims orphaned leading `ToolMessage`s so history starts with a `HumanMessage`, and caps tool output at 1,500 chars to protect Groq rate limits. |
+| **3. Historical Semantic Memory** | `retrieve_historical_context()` + `_THREAD_MEMORY_INDEX` | Older turns in the same `thread_id` | Inside `chat_node` (if `len(messages) > 6`) | Embeds **only user messages** outside the 6-message window using `all-MiniLM-L6-v2`, runs local cosine similarity (`threshold >= 0.30`, `top_k = 3`), and injects excerpts into the system prompt with **zero extra LLM calls**. |
+| **4. Long-Term Memory (LTM)** | `AsyncPostgresStore` (`dims=384`, `all-MiniLM-L6-v2`) + `remember_node` | Cross-thread, per `user_id` (SHA-256 hashed namespace) | Search in `chat_node`; extract/write in `remember_node` after final answer | Uses structured Pydantic output (`MemoryOperation`: `add` / `update` / `skip`) across categories (`profile`, `preference`, `project`, `goal`, `technical_context`, `other`) so user preferences persist across different chat threads. |
+
+### Key Engineering Decisions
+- **Why index only user messages in Historical Semantic Memory?** Indexing assistant responses polluted semantic search with verbose boilerplate. Filtering to `HumanMessage` keeps retrieved older context concise and factual.
+- **Why separate `chat_node -> remember_node` instead of writing memory mid-tool-loop?** `route_after_chat` routes to `tools` whenever `AIMessage.tool_calls` is present, and only runs `remember_node` once the assistant produces a final user-facing response—preventing redundant memory extraction calls during multi-step tool loops.
+- **Why per-server MCP loading (`load_mcp_tools`)?** Connecting to each MCP server independently ensures that if one external server (such as a cold-starting free-tier Render SSE service) is unreachable, the remaining MCP tools and `rag_tool` still boot cleanly.
+- **Why custom Windows `SelectorEventLoop` management?** `psycopg` async pools are incompatible with Windows' default `ProactorEventLoop`. `get_or_create_event_loop()` pins a session-scoped `SelectorEventLoop` on Windows so Streamlit reruns do not trigger `Event loop is closed`.
+
+---
+
+## 🛠️ Tech Stack
+
+| Layer | Technology |
+|---|---|
+| **UI & Streaming** | Streamlit (`st.chat_input(accept_file=True)`, `st.status`, `st.dialog`) |
+| **Orchestration** | LangGraph (`StateGraph`, `ToolNode`, `AsyncPostgresSaver`, `AsyncPostgresStore`) |
+| **LLM & Failover** | Groq (`openai/gpt-oss-120b` primary → `openai/gpt-oss-20b` fallback via `.with_fallbacks()`) |
+| **Tool Protocol** | MCP via `langchain-mcp-adapters` (`MultiServerMCPClient`, `stdio` + `SSE`) |
+| **RAG Pipeline** | `PyPDFLoader` → `RecursiveCharacterTextSplitter` (1000/200) → `FAISS` (`k=3`) |
+| **Embeddings** | HuggingFace `sentence-transformers/all-MiniLM-L6-v2` (384-dim, CUDA/CPU auto-select) |
+| **Database** | PostgreSQL (`psycopg`, `psycopg_pool`, `pgvector`) |
+| **Observability** | LangSmith (`LANGCHAIN_TRACING_V2`) |
+
+---
+
+## ☁️ Deploy on Streamlit Community Cloud
+
+### 1. Provision Cloud PostgreSQL (`pgvector`)
+`AsyncPostgresStore` requires PostgreSQL with the `pgvector` extension enabled:
+- **Neon (Recommended free tier):** Create a project and copy the pooled connection string (`?sslmode=require`). `pgvector` is supported out of the box.
+- **Supabase (Free tier):** Create a project, run `CREATE EXTENSION IF NOT EXISTS vector;` in the SQL Editor, and copy the session/transaction connection URI.
+
+### 2. (Optional) Deploy Maths MCP Server on Render
+If you want arithmetic tools available in the cloud (instead of local `stdio`), deploy [maths-local-mcp-server](https://github.com/Shubham23011/maths-local-mcp-server) as a Web Service on Render (it automatically runs in `SSE` mode when Render sets `PORT`) and copy its `https://<service>.onrender.com/sse` URL.
+
+### 3. Deploy to Streamlit Community Cloud
+1. Push this repository to GitHub (`main` branch).
+2. Go to [share.streamlit.io](https://share.streamlit.io) → **New app**.
+3. Select:
+   - **Repository:** `Shubham23011/<your-repo-name>`
+   - **Branch:** `main`
+   - **Main file path:** `streamlit_database_frontend.py`
+4. Open **Advanced settings → Secrets** and paste:
+   ```toml
+   GROQ_API_KEY = "your_groq_api_key"
+   POSTGRES_URI = "postgresql://user:password@host:5432/dbname?sslmode=require"
+   APP_USER_ID = "default_user"
+
+   # Optional MCP servers
+   EXPENSE_MCP_URL = "https://expense-tracker-mcp-server-vd4k.onrender.com/sse"
+   MATH_MCP_URL = ""
+   SERP_API_KEY = ""
+
+   # Optional LangSmith & HuggingFace
+   LANGCHAIN_TRACING_V2 = "true"
+   LANGCHAIN_ENDPOINT = "https://api.smith.langchain.com"
+   LANGCHAIN_API_KEY = ""
+   LANGCHAIN_PROJECT = "Multi-Tool-Chat-Assistant"
+   HUGGINGFACEHUB_ACCESS_TOKEN = ""
+   ```
+5. Click **Deploy**.
+   - `requirements.txt` uses `--extra-index-url https://download.pytorch.org/whl/cpu` to install lightweight CPU-only PyTorch wheels.
+   - `packages.txt` installs `nodejs` and `npm` so `npx` works for the Google News MCP server if `SERP_API_KEY` is provided.
+
+---
+
+## 💻 Local Development Setup
+
+### 1. Clone & Create Virtual Environment
 ```bash
 git clone https://github.com/Shubham23011/<your-repository>.git
 cd <your-repository>
-```
-
-### 2. Create a Virtual Environment
-
-```bash
 python -m venv venv
 ```
 
-Activate the environment:
+Activate:
+- **Windows:** `venv\Scripts\activate`
+- **Linux/macOS:** `source venv/bin/activate`
 
-**Windows**
-```bash
-venv\Scripts\activate
-```
-
-**Linux/macOS**
-```bash
-source venv/bin/activate
-```
-
-### 3. Install Dependencies
-
+### 2. Install Dependencies
 ```bash
 pip install -r requirements.txt
 ```
 
-### 4. Configure PostgreSQL
-
-Ensure PostgreSQL is running and that your user has permissions to create tables and extensions. The application automatically initializes:
-- `chat_metadata` table for conversation titles
-- `AsyncPostgresSaver` checkpoint tables
-- `AsyncPostgresStore` tables (with `pgvector` support for semantic vector indexing)
-
-### 5. Configure Environment Variables
-
-Copy `.env.example` to `.env` and fill in your credentials:
-
+### 3. Configure `.env`
 ```bash
 cp .env.example .env
 ```
+Fill in `GROQ_API_KEY`, `POSTGRES_URI`, `APP_USER_ID`, and any optional MCP/LangSmith keys.
 
-**Required variables:**
-```env
-GROQ_API_KEY=your_groq_api_key
-POSTGRES_URI=postgresql://username:password@localhost:5432/your_database
-APP_USER_ID=default_user
-```
-
-**Optional MCP server variables:**
-```env
-# Enables Google News MCP server (requires Node.js / npx)
-SERP_API_KEY=your_serpapi_key
-
-# Path to a local Maths MCP server main.py (requires uv)
-MATH_MCP_SERVER_PATH=/path/to/Maths-MCP-Server/src/maths_mcp_server/main.py
-
-# SSE endpoint for Expense Tracker MCP server (leave blank to disable)
-EXPENSE_MCP_URL=https://expense-tracker-mcp-server-vd4k.onrender.com/sse
-```
-
-**Optional LangSmith & HuggingFace variables:**
-```env
-LANGCHAIN_TRACING_V2=true
-LANGCHAIN_ENDPOINT=https://api.smith.langchain.com
-LANGCHAIN_API_KEY=your_langsmith_api_key
-LANGCHAIN_PROJECT=Multi-Tool-Chat-Assistant
-HUGGINGFACEHUB_ACCESS_TOKEN=your_huggingface_token
-```
-
-> **Note:** Never commit your `.env` file or expose API keys and database credentials publicly.
-
-### 6. Run the Application
-
+### 4. Run the App
 ```bash
 streamlit run streamlit_database_frontend.py
 ```
 
 ---
 
-## 🔮 Future Enhancements
+## 📄 Resume Bullet Points
 
-- Memory deduplication and fact consolidation
-- Hybrid search for improved retrieval accuracy
-- Context-aware memory expiration and management
-- Multi-user authentication and user-specific memory management
-- Automated evaluation of retrieval relevance and answer accuracy
+- Engineered a full-stack **LangGraph** multi-tool conversational AI assistant with **Streamlit**, **PostgreSQL (`pgvector`)**, **FAISS**, and **Groq** (`120B` primary / `20B` automatic fallback).
+- Architected a **3-tier memory system** combining a 6-message sliding window, zero-LLM-call user-only historical semantic retrieval (`all-MiniLM-L6-v2` cosine similarity), and cross-thread persistent Long-Term Memory (`AsyncPostgresStore` + Pydantic structured extraction).
+- Integrated heterogeneous **Model Context Protocol (MCP)** microservices across both **`stdio`** (local Maths / Google News servers) and **`SSE`** (cloud-deployed Expense Tracker server) alongside per-thread **FAISS PDF RAG** and **LangSmith** observability.

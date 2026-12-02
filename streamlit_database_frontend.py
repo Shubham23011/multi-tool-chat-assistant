@@ -18,6 +18,20 @@ import uuid
 from langchain_core.messages import AIMessage, HumanMessage
 import streamlit as st
 
+
+def _sync_streamlit_secrets() -> None:
+    """Expose top-level Streamlit Cloud secrets to os.environ before backend import."""
+    try:
+        for key, value in st.secrets.items():
+            if isinstance(value, (str, int, float, bool)):
+                os.environ.setdefault(str(key), str(value))
+    except Exception:
+        # Local runs without .streamlit/secrets.toml rely on .env via python-dotenv.
+        pass
+
+
+_sync_streamlit_secrets()
+
 from langGraph_database_backend import (
     delete_chat_thread,
     generate_chat_title,

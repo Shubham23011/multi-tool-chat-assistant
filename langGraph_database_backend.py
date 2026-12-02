@@ -59,14 +59,18 @@ POSTGRES_URI: Optional[str] = os.getenv("POSTGRES_URI")
 GROQ_API_KEY: Optional[str] = os.getenv("GROQ_API_KEY")
 SERP_API_KEY: Optional[str] = os.getenv("SERP_API_KEY")
 APP_USER_ID = os.getenv("APP_USER_ID")
+MATH_MCP_URL: Optional[str] = os.getenv("MATH_MCP_URL")
 MATH_MCP_SERVER_PATH: Optional[str] = os.getenv("MATH_MCP_SERVER_PATH")
 EXPENSE_MCP_URL: Optional[str] = os.getenv(
     "EXPENSE_MCP_URL",
     "https://expense-tracker-mcp-server-vd4k.onrender.com/sse",
 )
 
+if not GROQ_API_KEY:
+    raise ValueError("GROQ_API_KEY is missing from environment / Streamlit secrets.")
+
 if not APP_USER_ID:
-    raise ValueError("APP_USER_ID is missing from .env")
+    raise ValueError("APP_USER_ID is missing from environment / Streamlit secrets.")
 
 SYSTEM_INSTRUCTION: str = (
     "You are a helpful assistant with access to various tools.\n"
@@ -82,7 +86,12 @@ def build_mcp_servers() -> Dict[str, Dict[str, Any]]:
     """Build the MCP server configuration from environment variables."""
     servers: Dict[str, Dict[str, Any]] = {}
 
-    if MATH_MCP_SERVER_PATH and os.path.exists(MATH_MCP_SERVER_PATH):
+    if MATH_MCP_URL:
+        servers["MathServer"] = {
+            "transport": "sse",
+            "url": MATH_MCP_URL,
+        }
+    elif MATH_MCP_SERVER_PATH and os.path.exists(MATH_MCP_SERVER_PATH):
         servers["MathServer"] = {
             "command": "uv",
             "args": [
@@ -686,6 +695,20 @@ class ChatState(TypedDict):
     messages: Annotated[List[BaseMessage], add_messages]
 
 
+async def load_mcp_tools(servers: Dict[str, Dict[str, Any]]) -> List[Any]:
+    """Load tools from each configured MCP server without letting one failure block startup."""
+    loaded_tools: List[Any] = []
+    for name, cfg in servers.items():
+        try:
+            client = MultiServerMCPClient({name: cfg})
+            server_tools = await client.get_tools()
+            loaded_tools.extend(server_tools)
+            print(f"MCP server '{name}' connected ({len(server_tools)} tools).")
+        except Exception as exc:
+            print(f"Warning: MCP server '{name}' unavailable: {exc}")
+    return loaded_tools
+
+
 async def initialize_agent() -> Tuple[Any, List[Any], AsyncConnectionPool]:
     """
     Asynchronously boot the agent workflow:
@@ -694,10 +717,10 @@ async def initialize_agent() -> Tuple[Any, List[Any], AsyncConnectionPool]:
     - Sets up async PostgreSQL checkpointer for graph persistence.
     - Compiles and returns the LangGraph execution graph and resources.
     """
-    mcp_tools: List[Any] = []
-    if SERVERS:
-        mcp_client = MultiServerMCPClient(SERVERS)
-        mcp_tools = await mcp_client.get_tools()
+    if not POSTGRES_URI:
+        raise ValueError("POSTGRES_URI is missing from environment / Streamlit secrets.")
+
+    mcp_tools = await load_mcp_tools(SERVERS)
     tools = [*mcp_tools, rag_tool]
 
     # Bind tools to primary and fallback instances
@@ -1094,7 +1117,8 @@ async def initialize_agent() -> Tuple[Any, List[Any], AsyncConnectionPool]:
 
     pool = AsyncConnectionPool(
         conninfo=POSTGRES_URI,
-        max_size=10,
+        min_size=1,
+        max_size=4,
         kwargs={
             "autocommit": True,
             "row_factory": dict_row,
