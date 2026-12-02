@@ -638,6 +638,32 @@ def delete_chat_thread(thread_id: str) -> None:
 # 5. Token Management & Context Window Preparation
 # =====================================================================
 
+def _normalize_tool_content(content: Any) -> str:
+    """Normalize ToolMessage content to a non-empty, rate-limit-safe string."""
+    if content is None:
+        return "(empty tool output)"
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        parts: List[str] = []
+        for item in content:
+            if isinstance(item, dict) and item.get("text"):
+                parts.append(str(item["text"]))
+            elif isinstance(item, str):
+                parts.append(item)
+            else:
+                parts.append(json.dumps(item, ensure_ascii=False, default=str))
+        text = "\n".join(p for p in parts if p)
+    else:
+        text = json.dumps(content, ensure_ascii=False, default=str)
+
+    if not text.strip():
+        return "[]"
+    if len(text) > 1500:
+        return text[:1500] + "\n...[truncated to fit rate limits]..."
+    return text
+
+
 def prepare_messages_for_ai(
     raw_messages: List[BaseMessage], 
     window_size: int = 6
@@ -646,7 +672,7 @@ def prepare_messages_for_ai(
     Construct a truncated, context-compliant message payload:
     1. Selects the most recent `window_size` messages.
     2. Strips orphaned tool messages to ensure conversation begins with a HumanMessage.
-    3. Caps over-length ToolMessage bodies to respect token constraints.
+    3. Normalizes and caps ToolMessage bodies to prevent empty-content errors and rate limits.
     4. Prepends the required SystemInstruction prompt.
     """
     if not raw_messages:
@@ -668,18 +694,17 @@ def prepare_messages_for_ai(
     if not selected and raw_messages:
         selected = [raw_messages[-1]]
 
-    # Sanitize tool responses against hard rate limits
+    # Normalize and sanitize tool responses against empty payloads and hard rate limits
     sanitized: List[BaseMessage] = []
     for msg in selected:
-        if isinstance(msg, ToolMessage) and isinstance(msg.content, str):
-            if len(msg.content) > 1500:
-                truncated_msg = ToolMessage(
-                    content=msg.content[:1500] + "\n...[truncated to fit rate limits]...",
+        if isinstance(msg, ToolMessage):
+            sanitized.append(
+                ToolMessage(
+                    content=_normalize_tool_content(msg.content),
                     tool_call_id=msg.tool_call_id,
+                    name=msg.name,
                 )
-                sanitized.append(truncated_msg)
-            else:
-                sanitized.append(msg)
+            )
         else:
             sanitized.append(msg)
 
